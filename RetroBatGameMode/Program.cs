@@ -1093,9 +1093,14 @@ namespace RetroBatGameMode
 
 
 
+                // Read current whitelist values from INI file
+                string configIniPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.ini");
+                string currentWhitelist = ReadIniString("Settings", "Whitelist", whitelist, configIniPath);
+                string currentHideWhitelist = ReadIniString("Settings", "HideWhitelist", hideWhitelist, configIniPath);
+
                 // Parse suspension whitelist
 
-                string[] suspListArgs = whitelist.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                string[] suspListArgs = currentWhitelist.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
 
                 System.Collections.Generic.HashSet<string> suspensionWhite = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1111,7 +1116,7 @@ namespace RetroBatGameMode
 
                 // Parse hide whitelist
 
-                string[] hideListArgs = hideWhitelist.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                string[] hideListArgs = currentHideWhitelist.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
 
                 System.Collections.Generic.HashSet<string> hideWhite = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -5665,7 +5670,11 @@ namespace RetroBatGameMode
 
         {
 
-            string[] whitelistArgs = whitelist.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+            // Read current whitelist value from INI file
+            string configIniPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.ini");
+            string currentWhitelist = ReadIniString("Settings", "Whitelist", whitelist, configIniPath);
+
+            string[] whitelistArgs = currentWhitelist.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
 
             // v1.5.21: CRITICAL_NEVER_SUSPEND is a hard floor — these processes
             // can NEVER be suspended regardless of what the INI Whitelist holds
