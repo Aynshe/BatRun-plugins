@@ -12757,11 +12757,11 @@
   "project": {
     "version": "1.0.0",
     "restore": {
-      "projectUniqueName": "Z:\\.Code\\..Github_sync\\RetroBatGameMode-v1.5.85_source_clean\\RetroBatGameModeWidget.Package\\RetroBatGameModeWidget.Package.wapproj",
+      "projectUniqueName": "Z:\\.Code\\.windsurf\\BatRun-plugins\\RetroBatGameMode\\RetroBatGameModeWidget.Package\\RetroBatGameModeWidget.Package.wapproj",
       "projectName": "RetroBatGameModeWidget.Package",
-      "projectPath": "Z:\\.Code\\..Github_sync\\RetroBatGameMode-v1.5.85_source_clean\\RetroBatGameModeWidget.Package\\RetroBatGameModeWidget.Package.wapproj",
+      "projectPath": "Z:\\.Code\\.windsurf\\BatRun-plugins\\RetroBatGameMode\\RetroBatGameModeWidget.Package\\RetroBatGameModeWidget.Package.wapproj",
       "packagesPath": "C:\\Users\\Win11\\.nuget\\packages\\",
-      "outputPath": "Z:\\.Code\\..Github_sync\\RetroBatGameMode-v1.5.85_source_clean\\RetroBatGameModeWidget.Package\\obj\\",
+      "outputPath": "Z:\\.Code\\.windsurf\\BatRun-plugins\\RetroBatGameMode\\RetroBatGameModeWidget.Package\\obj\\",
       "projectStyle": "PackageReference",
       "UsingMicrosoftNETSdk": false,
       "fallbackFolders": [
@@ -12784,8 +12784,8 @@
           "framework": "uap10.0.17763",
           "targetAlias": "net451",
           "projectReferences": {
-            "Z:\\.Code\\..Github_sync\\RetroBatGameMode-v1.5.85_source_clean\\RetroBatGameModeWidget\\RetroBatGameModeWidget.csproj": {
-              "projectPath": "Z:\\.Code\\..Github_sync\\RetroBatGameMode-v1.5.85_source_clean\\RetroBatGameModeWidget\\RetroBatGameModeWidget.csproj"
+            "Z:\\.Code\\.windsurf\\BatRun-plugins\\RetroBatGameMode\\RetroBatGameModeWidget\\RetroBatGameModeWidget.csproj": {
+              "projectPath": "Z:\\.Code\\.windsurf\\BatRun-plugins\\RetroBatGameMode\\RetroBatGameModeWidget\\RetroBatGameModeWidget.csproj"
             }
           }
         }

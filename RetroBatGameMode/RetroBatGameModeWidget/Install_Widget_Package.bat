@@ -130,7 +130,7 @@ echo.
 ::        The .ps1 finds a .msix in its own directory (no recursion).
 :: ------------------------------------------------------------------
 echo !MSG_RUNNING!
-PowerShell -NoProfile -ExecutionPolicy Bypass -File "%~dp0Install_Widget_Package.ps1"
+PowerShell -NoProfile -ExecutionPolicy Bypass -File "%~dp0Install_Widget_Package_Fixed.ps1"
 set RC=%errorlevel%
 
 echo.
@@ -145,9 +145,40 @@ if %RC% equ 0 (
     echo ===============================
 ) else (
     echo !MSG_FAIL!
+    echo.
+    if "%FRENCH%"=="1" (
+        echo [INFO] Installation echouee. Windows 11 build 26200 necessite des droits Administrateur.
+        echo [INFO] Tentative de relance en mode Administrateur...
+    ) else (
+        echo [INFO] Installation failed. Windows 11 build 26200 requires Administrator privileges.
+        echo [INFO] Attempting to relaunch as Administrator...
+    )
+    
+    :: Check if running as Administrator
+    net session >nul 2>&1
+    if %errorlevel% neq 0 (
+        if "%FRENCH%"=="1" (
+            echo [INFO] Relancement en tant qu'Administrateur...
+            echo [INFO] Veuillez accepter la demande d'UAC.
+        ) else (
+            echo [INFO] Relaunching as Administrator...
+            echo [INFO] Please accept the UAC prompt.
+        )
+        
+        :: Relaunch as Administrator (always execute this, even with --no-pause)
+        powershell -Command "Start-Process '%~dp0Install_Widget_Admin.ps1' -Verb RunAs"
+        exit /b %RC%
+    ) else (
+        if "%FRENCH%"=="1" (
+            echo [ERROR] Deja en mode Administrateur mais l'installation a echoue.
+            echo [ERROR] Consultez le fichier widget_installation_log.txt pour les details.
+        ) else (
+            echo [ERROR] Already running as Administrator but installation failed.
+            echo [ERROR] Check widget_installation_log.txt for details.
+        )
+    )
 )
 
-echo.
-if "%NO_PAUSE%"=="1" exit /b %RC%
-pause
+:: Only pause if not in --no-pause mode
+if "%NO_PAUSE%"=="0" pause
 exit /b %RC%

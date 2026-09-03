@@ -6753,7 +6753,7 @@ namespace RetroBatGameMode
 
         static readonly object reloadLock = new object();
 
-        static void ReloadAndApplyConfig(string iniPath, ref DateTime lastRead)
+        static void ReloadAndApplyConfig(string iniPath, ref DateTime lastRead, bool skipSelfRestart = false)
 
         {
 
@@ -6946,8 +6946,17 @@ namespace RetroBatGameMode
                 // even in non-standalone mode without RetroBat — the new
                 // instance will re-evaluate requestExit and exit cleanly on
                 // its first poll cycle.
+                // EXCEPTION: skip self-restart when the change was triggered
+                // by the widget to avoid timing conflicts.
 
-                SelfRestartBackend("Enable toggled to false");
+                if (!skipSelfRestart)
+                {
+                    SelfRestartBackend("Enable toggled to false");
+                }
+                else
+                {
+                    Log("[Live] Skipping self-restart (widget-triggered change).");
+                }
 
 
 
@@ -7241,6 +7250,7 @@ namespace RetroBatGameMode
 
             {
 
+                // Primary check: AllowDevelopmentWithoutDevLicense registry value
                 using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock"))
 
                 {
@@ -7252,11 +7262,53 @@ namespace RetroBatGameMode
                         object? val = key.GetValue("AllowDevelopmentWithoutDevLicense");
 
                         if (val is int intVal && intVal == 1)
-
+                        {
+                            Log("[GameBar] Developer Mode detected via AllowDevelopmentWithoutDevLicense = 1");
                             return true;
+                        }
+                        else
+                        {
+                            Log("[GameBar] Developer Mode check: AllowDevelopmentWithoutDevLicense = " + (val?.ToString() ?? "null"));
+                        }
 
                     }
+                    else
+                    {
+                        Log("[GameBar] Developer Mode check: AppModelUnlock registry key not found");
+                    }
 
+                }
+
+                // Fallback check: Try to detect via PowerShell Get-WindowsDeveloperLicense
+                try
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = "powershell.exe",
+                        Arguments = "-NoProfile -Command \"(Get-WindowsDeveloperLicense).IsValid\"",
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        CreateNoWindow = true
+                    };
+
+                    using (var proc = Process.Start(psi))
+                    {
+                        if (proc != null)
+                        {
+                            string output = proc.StandardOutput.ReadToEnd();
+                            proc.WaitForExit();
+
+                            if (output.Trim().Equals("True", StringComparison.OrdinalIgnoreCase))
+                            {
+                                Log("[GameBar] Developer Mode detected via Get-WindowsDeveloperLicense");
+                                return true;
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log("[GameBar] Fallback developer mode check failed: " + ex.Message);
                 }
 
             }
@@ -7269,6 +7321,7 @@ namespace RetroBatGameMode
 
             }
 
+            Log("[GameBar] Developer Mode is NOT enabled");
             return false;
 
         }
@@ -8391,7 +8444,7 @@ namespace RetroBatGameMode
                 // waiting until the next 2-second poll cycle.
                 DateTime now = File.GetLastWriteTime(iniPath);
                 if (now > DateTime.Now) now = DateTime.Now;
-                ReloadAndApplyConfig(iniPath, ref now);
+                ReloadAndApplyConfig(iniPath, ref now, true);
 
             }
 
@@ -8827,6 +8880,8 @@ namespace RetroBatGameMode
 
                 int exitCode = RunBatFile(installerBat, widgetDir, "--no-pause");
 
+                Log("[Widget] Installer exit code: " + exitCode);
+
                 if (exitCode == 0)
 
                 {
@@ -8888,6 +8943,7 @@ namespace RetroBatGameMode
                 {
 
                     Log("[Widget] Game Bar widget installation failed (exit code " + exitCode + ").");
+                    Log("[Widget] Please check the PowerShell console output for detailed error information.");
 
                     ShowWidgetNotificationSafe(
 
@@ -9722,6 +9778,11 @@ namespace RetroBatGameMode
 
                             WritePrivateProfileString(null, null, null, iniPath);
 
+                            // Trigger immediate reload to apply the change
+                            DateTime now = File.GetLastWriteTime(iniPath);
+                            if (now > DateTime.Now) now = DateTime.Now;
+                            ReloadAndApplyConfig(iniPath, ref now, true);
+
                         }
 
                         return "OK:ENABLE";
@@ -9737,6 +9798,11 @@ namespace RetroBatGameMode
                             WritePrivateProfileString("Settings", "Enable", "false", iniPath2);
 
                             WritePrivateProfileString(null, null, null, iniPath2);
+
+                            // Trigger immediate reload to apply the change
+                            DateTime now = File.GetLastWriteTime(iniPath2);
+                            if (now > DateTime.Now) now = DateTime.Now;
+                            ReloadAndApplyConfig(iniPath2, ref now, true);
 
                         }
 
@@ -9783,7 +9849,7 @@ namespace RetroBatGameMode
 
                                 if (now > DateTime.Now) now = DateTime.Now;
 
-                                ReloadAndApplyConfig(iniPath, ref now);
+                                ReloadAndApplyConfig(iniPath, ref now, true);
 
                                 Log("[Widget] SETENABLE -> " + (enabled ? "true" : "false"));
 

@@ -5,7 +5,6 @@
   <PropertyGroup Condition="'$(VisualStudioVersion)' == '' or '$(VisualStudioVersion)' &lt; '15.0'">
     <VisualStudioVersion>15.0</VisualStudioVersion>
   </PropertyGroup>
-
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
       <Configuration>Debug</Configuration>
@@ -16,14 +15,12 @@
       <Platform>x64</Platform>
     </ProjectConfiguration>
   </ItemGroup>
-
   <!-- EN: Path to DesktopBridge MSBuild targets (WAP project infrastructure). -->
   <!-- FR: Chemin vers les targets MSBuild DesktopBridge (infrastructure projet WAP). -->
   <PropertyGroup>
     <WapProjPath Condition="'$(WapProjPath)'==''">$(MSBuildExtensionsPath)\Microsoft\DesktopBridge\</WapProjPath>
   </PropertyGroup>
   <Import Project="$(WapProjPath)\Microsoft.DesktopBridge.props" />
-
   <PropertyGroup>
     <ProjectGuid>{C1D2E3F4-A5B6-7890-CDEF-012345678901}</ProjectGuid>
     <TargetPlatformVersion>10.0.26100.0</TargetPlatformVersion>
@@ -49,15 +46,14 @@
     <GenerateTemporaryStoreCertificate>True</GenerateTemporaryStoreCertificate>
     <PackageCertificateKeyFile>RetroBatGameModeWidget.Package_TemporaryKey.pfx</PackageCertificateKeyFile>
     <AppxBundle>Never</AppxBundle>
+    <AppxSymbolPackageEnabled>False</AppxSymbolPackageEnabled>
   </PropertyGroup>
-
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <DefaultLanguage>en-US</DefaultLanguage>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <DefaultLanguage>en-US</DefaultLanguage>
   </PropertyGroup>
-
   <!-- EN: Package manifest used by this WAP project for the final MSIX. -->
   <!-- FR: Manifest de package utilisé par ce projet WAP pour le MSIX final. -->
   <ItemGroup>
@@ -65,13 +61,10 @@
       <SubType>Designer</SubType>
     </AppxManifest>
   </ItemGroup>
-
   <ItemGroup>
     <None Include="RetroBatGameModeWidget.Package_TemporaryKey.pfx" />
   </ItemGroup>
-
   <Import Project="$(WapProjPath)\Microsoft.DesktopBridge.targets" />
-
   <!--
     EN: Override _GenerateAppxPackageRecipeFile to bypass APPX1673 (PhoneIdentity check).
         Hardcoded in Microsoft.Build.AppxPackage.dll — fires incorrectly for desktop-only
@@ -79,15 +72,12 @@
     FR: Override pour contourner APPX1673 — hardcodé dans Microsoft.Build.AppxPackage.dll.
         Doit être placé APRÈS l'Import des targets.
   -->
-  <Target Name="_GenerateAppxPackageRecipeFile"
-          DependsOnTargets="_CalculateInputsForGenerateAppxPackageRecipe">
+  <Target Name="_GenerateAppxPackageRecipeFile" DependsOnTargets="_CalculateInputsForGenerateAppxPackageRecipe">
     <!-- no-op: bypass APPX1673 PhoneIdentity check — desktop-only widget, no Store submission -->
   </Target>
-
   <!-- EN: Reference to the UWP widget project — WAP wraps it into the MSIX. -->
   <!-- FR: Référence au projet UWP du widget — WAP l'emballe dans le MSIX. -->
   <ItemGroup>
     <ProjectReference Include="..\RetroBatGameModeWidget\RetroBatGameModeWidget.csproj" />
   </ItemGroup>
-
 </Project>

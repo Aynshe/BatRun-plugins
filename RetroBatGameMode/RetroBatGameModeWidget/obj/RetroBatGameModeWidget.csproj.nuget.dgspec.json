@@ -1,17 +1,17 @@
 {
   "format": 1,
   "restore": {
-    "Z:\\.Code\\..Github_sync\\RetroBatGameMode-v1.5.85_source_clean\\RetroBatGameModeWidget\\RetroBatGameModeWidget.csproj": {}
+    "Z:\\.Code\\.windsurf\\BatRun-plugins\\RetroBatGameMode\\RetroBatGameModeWidget\\RetroBatGameModeWidget.csproj": {}
   },
   "projects": {
-    "Z:\\.Code\\..Github_sync\\RetroBatGameMode-v1.5.85_source_clean\\RetroBatGameModeWidget\\RetroBatGameModeWidget.csproj": {
+    "Z:\\.Code\\.windsurf\\BatRun-plugins\\RetroBatGameMode\\RetroBatGameModeWidget\\RetroBatGameModeWidget.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "Z:\\.Code\\..Github_sync\\RetroBatGameMode-v1.5.85_source_clean\\RetroBatGameModeWidget\\RetroBatGameModeWidget.csproj",
+        "projectUniqueName": "Z:\\.Code\\.windsurf\\BatRun-plugins\\RetroBatGameMode\\RetroBatGameModeWidget\\RetroBatGameModeWidget.csproj",
         "projectName": "RetroBatGameModeWidget",
-        "projectPath": "Z:\\.Code\\..Github_sync\\RetroBatGameMode-v1.5.85_source_clean\\RetroBatGameModeWidget\\RetroBatGameModeWidget.csproj",
+        "projectPath": "Z:\\.Code\\.windsurf\\BatRun-plugins\\RetroBatGameMode\\RetroBatGameModeWidget\\RetroBatGameModeWidget.csproj",
         "packagesPath": "C:\\Users\\Win11\\.nuget\\packages\\",
-        "outputPath": "Z:\\.Code\\..Github_sync\\RetroBatGameMode-v1.5.85_source_clean\\RetroBatGameModeWidget\\obj\\",
+        "outputPath": "Z:\\.Code\\.windsurf\\BatRun-plugins\\RetroBatGameMode\\RetroBatGameModeWidget\\obj\\",
         "projectStyle": "PackageReference",
         "skipContentFileWrite": true,
         "UsingMicrosoftNETSdk": false,
