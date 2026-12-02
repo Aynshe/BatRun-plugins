@@ -1,6 +1,7 @@
-﻿#pragma warning disable CA1416
+#pragma warning disable CA1416
 #pragma warning disable CS8605
 #pragma warning disable CS8632
+#pragma warning disable CS0414
 #nullable disable
 using System;
 using System.IO;
@@ -12,7 +13,7 @@ using System.Diagnostics;
 
 namespace RetroBatAttractMode
 {
-    class Program
+    partial class Program
     {
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -1401,8 +1402,39 @@ namespace RetroBatAttractMode
         static int GameDisplayDelay = 15;         // secondes
         static int InactivityTimeout = 60;       // secondes
         static int MaxGamesPerSystem = 3;
+        static int MinSystemsBeforeRepeat = 5;
         static int MinScrollTicks = 2;
         static int MaxScrollTicks = 8;
+        static int MinScrollDelayMs = 50;
+        static int MaxScrollDelayMs = 130;
+        static bool AvoidImmediateScrollRepeat = true;
+
+        // Sélection "roue de la fortune". Quand cette option est active, la
+        // navigation utilise une plage de ticks plus large afin que l'effet de
+        // ralentissement soit visible. Augmentez MinScrollTicks/MaxScrollTicks.
+        static bool WheelSelection = true;
+        static int WheelMinTicks = 3;
+        static int WheelMaxTicks = 8;
+        static int WheelStartDelayMs = 30;
+        static int WheelEndDelayMs = 180;
+        static int WheelDurationMs = 1800;
+        static int WheelIgnoredExtensionMs = 300;
+
+        // Roue à base de touches : flèche de boost rapide, flèche de freinage
+        // puis impulsions de plus en plus espacées jusqu'à l'arrêt.
+        static string SystemBoostKey = "DOWN";
+        static string SystemBrakeKey = "RIGHT";
+        static int WheelBoostMinMs = 300;
+        static int WheelBoostMaxMs = 700;
+        static int WheelFastIntervalMs = 60;
+        static int WheelSlowIntervalMs = 350;
+        static int WheelFinalIntervalMs = 650;
+        static int WheelFastPulseMs = 50;
+        static int WheelSlowPulseMs = 100;
+        static string IgnoredSystemsText = "";
+        static HashSet<string> IgnoredSystems =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         static int ScrollDelayMs = 80;
         static bool LogToFile = true;
         static string EnterKey = "X";
@@ -1419,7 +1451,6 @@ namespace RetroBatAttractMode
         static string ScreensaverStartFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "screensaver-start.txt");
         static string ScreensaverStopFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "screensaver-stop.txt");
 
-        static Dictionary<int, XINPUT_STATE> LastGamepadStates = new Dictionary<int, XINPUT_STATE>();
         static Random Rand = new Random();
 
         // Variables d'état interne
@@ -1428,14 +1459,66 @@ namespace RetroBatAttractMode
         static string LastSelectedGameRom = "";
         static string LastSelectedSystem = "";
 
-        // Système de mémoire anti-répétition (20 minutes)
-        static Dictionary<string, DateTime> RecentlyShownGames = new Dictionary<string, DateTime>();
-        static Dictionary<string, DateTime> RecentlyShownSystems = new Dictionary<string, DateTime>();
-        static readonly TimeSpan MemoryDuration = TimeSpan.FromMinutes(20);
+        // Contexte de navigation : attente de chargement d'un système ouvert,
+        // et navigation dans un sous-dossier de la liste de jeux.
+        static bool WaitingForGameListLoad = false;
+        static string PendingSystemLoad = "";
 
-        // Suivi robuste de l'inactivité utilisateur
-        static POINT LastMousePos = new POINT();
-        static DateTime LastActivityTime = DateTime.MinValue;
+        static bool FolderActive = false;
+        static string ActiveFolderPath = "";
+        static readonly Stack<string> ParentFolderPaths = new Stack<string>();
+
+        // Contexte récupéré après une demande d'entrée dans un système. Il
+        // évite de confondre une collection ouverte avec la liste système.
+        static bool GameListContextActive = false;
+        static string OpenGameSystem = "";
+        static DateTime PendingSystemEnterLocal = DateTime.MinValue;
+
+        // Demande une remise à zéro du contexte interne après une navigation
+        // manuelle, tout en conservant les fichiers de sélection EmulationStation.
+        static bool UserNavigationInvalidated = false;
+
+        // Invalidation logique : on ne supprime plus les fichiers pendant une
+        // sélection. Seuls les événements écrits après ces marqueurs sont acceptés.
+        static DateTime GameSelectionInvalidatedAt = DateTime.MinValue;
+        static DateTime SystemSelectionInvalidatedAt = DateTime.MinValue;
+
+        // Jeux découverts et réellement affichés pendant la visite courante du
+        // système. Permet de sortir d'un système avec un ou deux jeux sans boucle.
+        static readonly HashSet<string> DiscoveredGamesForCurrentVisit =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static readonly HashSet<string> DisplayedGamesForCurrentVisit =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static readonly HashSet<string> VisitedFoldersForCurrentVisit =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Un parcours cran par cran est utilisé après un échec de la roue rapide.
+        // Il se termine quand un tour complet ne trouve aucun nouvel élément.
+        static bool PrecisionSelectionExhausted = false;
+
+        static string LastStopReason = "";
+
+        // Anti-boucle : si plusieurs systèmes ne produisent aucune liste de jeux,
+        // on met Attract Mode en pause prolongée au lieu d'entrer/sortir sans cesse.
+        static int ConsecutiveGameListFailures = 0;
+        static int ConsecutiveGameSelectionFailures = 0;
+        static long ExtendedNavigationPauseUntilTicks = 0;
+
+        // Historique de navigation en mémoire : pas de redite tant que
+        // X systèmes distincts n'ont pas été ouverts.
+        static NavigationHistory Navigation = new NavigationHistory();
+
+        // Détection unifiée des activités clavier, souris et manettes.
+        static InputActivityMonitor InputMonitor = new InputActivityMonitor();
+
+        // Dernière activité utilisateur mesurée avec un compteur monotone,
+        // insensible au changement d'heure du système.
+        static long LastActivityTicks = Environment.TickCount64;
+        static long LastIdleDebugLogTicks = 0;
+
+        // Dernière amplitude de défilement utilisée, pour éviter deux
+        // valeurs identiques consécutives lorsque la plage le permet.
+        static int LastScrollTickCount = -1;
 
         // Rechargement live de config.ini (FileSystemWatcher + debounce)
         static string ConfigPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.ini");
@@ -1458,6 +1541,7 @@ namespace RetroBatAttractMode
 
             // Chargement de la configuration INI si elle existe
             LoadConfig();
+            NormalizeConfiguration();
 
             // Activer la surveillance live des modifications de config.ini
             StartConfigWatcher();
@@ -1473,25 +1557,33 @@ namespace RetroBatAttractMode
             // Tenter d'installer automatiquement les scripts d'intégration dans RetroBat
             AutoInstallScripts();
 
-            WriteLog($"Configuration loaded : \n- Inactivity delay : {InactivityTimeout}s\n- Game display time : {GameDisplayDelay}s\n- Max games per system : {MaxGamesPerSystem}");
+            WriteLog(
+$"Configuration loaded : \n- Inactivity delay : {InactivityTimeout}s\n- Game display time : {GameDisplayDelay}s\n- Max games per system : {MaxGamesPerSystem}\n- Systems before repeat : {MinSystemsBeforeRepeat}\n- System boost={SystemBoostKey}, freinage={SystemBrakeKey} | molette pour les jeux | intervalle {WheelFastIntervalMs}-{WheelFinalIntervalMs} ms | duree {WheelDurationMs} ms");
 
-            // Initialiser les positions de départ et les manettes
-            GetCursorPos(out LastMousePos);
-            CheckGamepadActivity();
+            Navigation.MinSystemsBeforeRepeat = MinSystemsBeforeRepeat;
+            LastActivityTicks = Environment.TickCount64;
 
-            // DirectInput désactivé - SDL2 est utilisé à la place pour détecter les volants
-            // InitializeDirectInput();
-
-            // Démarrer le hook de clavier et de souris global dans un thread dédié
-            Thread hookThread = new Thread(HookThread);
-            hookThread.IsBackground = true;
-            hookThread.Start();
+            // Initialise les hooks globaux et SDL. Les autres sources sont
+            // interrogées ensuite dans la boucle principale.
+            InputMonitor.Initialize();
 
             // S'assurer de nettoyer un éventuel fichier résiduel de jeu en cours
             if (File.Exists(RunningFile))
             {
                 try { File.Delete(RunningFile); } catch { }
             }
+
+            // Conserver les événements EmulationStation : leurs horodatages sont
+            // la seule source fiable pour reconnaître la vue affichée, y compris
+            // après une navigation manuelle effectuée avant le démarrage.
+            GameListContextActive = false;
+            OpenGameSystem = string.Empty;
+            PendingSystemEnterLocal = DateTime.MinValue;
+            WaitingForGameListLoad = false;
+            PendingSystemLoad = string.Empty;
+            FolderActive = false;
+            ActiveFolderPath = string.Empty;
+            UserNavigationInvalidated = false;
 
             // Nettoyer d'éventuels fichiers sentinelles screensaver résiduels (démarrage a froid)
             if (File.Exists(ScreensaverStartFile))
@@ -1548,13 +1640,13 @@ namespace RetroBatAttractMode
                     bool isScreensaverActive = false;
                     if (File.Exists(ScreensaverStopFile))
                     {
-                        if (IsAttractModeActive || LastActivityTime != DateTime.MinValue)
+                        if (IsAttractModeActive)
                         {
                             WriteLog("Signal screensaver-stop received: resuming Attract Mode cycle.");
                         }
                         IsAttractModeActive = false;
                         GamesCountInCurrentSystem = 0;
-                        LastActivityTime = DateTime.MinValue;
+                        LastActivityTicks = Environment.TickCount64;
 
                         // Supprimer d'abord le sentinel START (fin effective de la pause)
                         if (File.Exists(ScreensaverStartFile))
@@ -1572,91 +1664,36 @@ namespace RetroBatAttractMode
                             WriteLog("Signal screensaver-start received: pausing Attract Mode (RetroBat screensaver).");
                             IsAttractModeActive = false;
                             GamesCountInCurrentSystem = 0;
-                            LastActivityTime = DateTime.MinValue;
+                            LastActivityTicks = Environment.TickCount64;
                         }
                     }
 
-                    // 2. Vérifier l'activité manette
-                    bool controllerActive = CheckGamepadActivity();
+                    // 2. Activité utilisateur unifiée : clavier, souris, XInput,
+                    //    WinMM et SDL. Les entrées générées par Attract Mode sont
+                    //    ignorées via leur marqueur dwExtraInfo.
+                    bool userActivity = InputMonitor.PollActivityDetailed(out string activitySource);
 
-                    // 3. Vérifier l'activité de la souris (changement de position physique réelle)
-                    POINT currentMousePos;
-                    bool mouseMoved = false;
-                    if (GetCursorPos(out currentMousePos))
+                    // Un jeu lancé ou un changement de focus compte comme une
+                    // condition d'arrêt, même sans touche physique.
+                    if (isGameRunning)
                     {
-                        if (currentMousePos.X != LastMousePos.X || currentMousePos.Y != LastMousePos.Y)
-                        {
-                            mouseMoved = true;
-                            LastMousePos = currentMousePos;
-                        }
+                        userActivity = true;
                     }
 
-                    // 4. Vérifier l'activité du clavier et de la souris via les hooks globaux
-                    bool keyboardActive = KeyboardActivityDetected;
-                    if (keyboardActive)
+                    if (userActivity)
                     {
-                        KeyboardActivityDetected = false; // Réinitialiser le drapeau
-                    }
+                        LastActivityTicks = Environment.TickCount64;
+                        UserNavigationInvalidated = true;
 
-                    // 4b. Fallback polling GetAsyncKeyState pour detecter les inputs
-                    // injectes (RustDesk, TeamViewer, RDP, etc.) qui passent au travers
-                    // du hook LLKHF_INJECTED. On check les touches principales.
-                    if (!keyboardActive)
-                    {
-                        // VK codes: A-Z (0x41-0x5A), 0-9 (0x30-0x39), ESPACE (0x20),
-                        // ENTREE (0x0D), ECHAP (0x1B), FLECHES (0x25-0x28),
-                        // MAJ (0x10), CTRL (0x11), ALT (0x12), TAB (0x09)
-                        ushort[] keysToCheck = new ushort[] {
-                            0x20, 0x0D, 0x1B, 0x09, 0x10, 0x11, 0x12,
-                            0x25, 0x26, 0x27, 0x28,
-                            0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
-                            0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D,
-                            0x4E, 0x4F, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A
-                        };
-                        foreach (ushort vk in keysToCheck)
-                        {
-                            if ((GetAsyncKeyState(vk) & 0x8000) != 0)
-                            {
-                                keyboardActive = true;
-                                break;
-                            }
-                        }
-                    }
-
-                    bool realMouseClicked = MouseActivityDetected;
-                    if (realMouseClicked)
-                    {
-                        MouseActivityDetected = false; // Réinitialiser le drapeau
-                    }
-
-                    // Calcul de l'état d'inactivité
-                    bool anyActivity = isGameRunning || controllerActive || mouseMoved || keyboardActive || realMouseClicked;
-                    if (anyActivity)
-                    {
-                        LastActivityTime = DateTime.Now; // Mettre à jour l'heure de dernière activité (toujours)
-                        
-                        // Log et reset UNIQUEMENT si l'attract mode était ACTIVEMENT en cours
                         if (IsAttractModeActive)
                         {
                             if (isGameRunning)
                             {
                                 WriteLog("A game has started! Immediately disabling Attract Mode.");
                             }
-                            else if (controllerActive)
+                            else
                             {
-                                WriteLog("Controller activity detected! Stopping Attract Mode.");
-                            }
-                            else if (mouseMoved)
-                            {
-                                WriteLog("Physical mouse movement detected! Stopping Attract Mode.");
-                            }
-                            else if (keyboardActive)
-                            {
-                                WriteLog("Keyboard activity detected! Stopping Attract Mode.");
-                            }
-                            else if (realMouseClicked)
-                            {
-                                WriteLog("Mouse click or scroll detected! Stopping Attract Mode.");
+                                WriteLog("Real user input detected! Stopping Attract Mode.");
                             }
 
                             IsAttractModeActive = false;
@@ -1664,17 +1701,11 @@ namespace RetroBatAttractMode
                         }
                     }
 
-                    // Calculer secondes d'inactivité depuis dernière activité
-                    int inactiveSeconds = 0;
-                    if (LastActivityTime != DateTime.MinValue)
-                    {
-                        inactiveSeconds = (int)(DateTime.Now - LastActivityTime).TotalSeconds;
-                    }
-
+                    int inactiveSeconds = (int)((Environment.TickCount64 - LastActivityTicks) / 1000L);
                     bool isUserInactive = inactiveSeconds >= InactivityTimeout;
 
-                    // 5. Check if EmulationStation is in foreground (if OnlyWhenFocused enabled)
-                    if (OnlyWhenFocused && !IsEmulationStationFocused())
+                    // 5. EmulationStation doit être au premier plan pour naviguer.
+                    if (!IsEmulationStationFocused())
                     {
                         if (IsAttractModeActive)
                         {
@@ -1682,22 +1713,42 @@ namespace RetroBatAttractMode
                             IsAttractModeActive = false;
                             GamesCountInCurrentSystem = 0;
                         }
-                        LastActivityTime = DateTime.MinValue;
-                        WriteConsole($"[Standby] ES not in focus. Inactivity: {inactiveSeconds}/{InactivityTimeout}s");
-                        Thread.Sleep(1000);
+
+                        LastActivityTicks = Environment.TickCount64;
+                        long nowStandbyTicks = Environment.TickCount64;
+                        if (LastIdleDebugLogTicks == 0 || nowStandbyTicks - LastIdleDebugLogTicks >= 1000)
+                        {
+                            LastIdleDebugLogTicks = nowStandbyTicks;
+                            WriteLog($"[IdleDebug] ES not in focus | foreground='{GetForegroundProcessName()}' | inactivity={inactiveSeconds}/{InactivityTimeout}s | activity={userActivity} | source={(string.IsNullOrEmpty(activitySource) ? "aucune" : activitySource)} | game={isGameRunning} | screensaver={isScreensaverActive}");
+                        }
+
+                        WriteConsole($"[Standby] ES not in focus ({GetForegroundProcessName()}). Inactivity: {inactiveSeconds}/{InactivityTimeout}s");
+                        Thread.Sleep(250);
                         continue;
                     }
 
                     if (isGameRunning)
                     {
                         // Security mode: a game is running under RetroBat
-                        WriteConsole($"[Game running] Attract Mode paused. Controllers: {controllerActive}");
-                        Thread.Sleep(1000);
+                        long nowGameTicks = Environment.TickCount64;
+                        if (LastIdleDebugLogTicks == 0 || nowGameTicks - LastIdleDebugLogTicks >= 1000)
+                        {
+                            LastIdleDebugLogTicks = nowGameTicks;
+                            WriteLog($"[Game running] Attract Mode paused. Inactivity={inactiveSeconds}/{InactivityTimeout}s | activity={userActivity} | source={(string.IsNullOrEmpty(activitySource) ? "aucune" : activitySource)} | foreground='{GetForegroundProcessName()}'");
+                        }
+
+                        Thread.Sleep(250);
                     }
                     else if (isScreensaverActive)
                     {
-                        WriteConsole("[Screensaver] RetroBat screensaver active. Paused.");
-                        Thread.Sleep(1000);
+                        long nowScreensaverTicks = Environment.TickCount64;
+                        if (LastIdleDebugLogTicks == 0 || nowScreensaverTicks - LastIdleDebugLogTicks >= 1000)
+                        {
+                            LastIdleDebugLogTicks = nowScreensaverTicks;
+                            WriteLog($"[Screensaver] RetroBat screensaver active. Inactivity={inactiveSeconds}/{InactivityTimeout}s | activity={userActivity} | source={(string.IsNullOrEmpty(activitySource) ? "aucune" : activitySource)} | foreground='{GetForegroundProcessName()}'");
+                        }
+
+                        Thread.Sleep(250);
                     }
                     else if (isUserInactive)
                     {
@@ -1712,7 +1763,6 @@ namespace RetroBatAttractMode
                     }
                     else
                     {
-                        // Regular display in console during idle mode
                         string waitingContext = "";
                         if (CheckIfInsideGameList(out string currentSystem))
                         {
@@ -1724,8 +1774,15 @@ namespace RetroBatAttractMode
                             waitingContext = $" | [In System Picker] System: {currentSystem}";
                         }
 
-                        WriteConsole($"[Idle] Inactivity: {inactiveSeconds}/{InactivityTimeout}s{waitingContext} | Controllers: {controllerActive}");
-                        Thread.Sleep(200);
+                        long nowIdleTicks = Environment.TickCount64;
+                        if (LastIdleDebugLogTicks == 0 || nowIdleTicks - LastIdleDebugLogTicks >= 1000)
+                        {
+                            LastIdleDebugLogTicks = nowIdleTicks;
+                            WriteLog($"[IdleDebug] inactivity={inactiveSeconds}/{InactivityTimeout}s | activity={userActivity} | source={(string.IsNullOrEmpty(activitySource) ? "aucune" : activitySource)} | focus=true | game={isGameRunning} | screensaver={isScreensaverActive}{waitingContext}");
+                        }
+
+                        WriteConsole($"[Idle] Inactivity: {inactiveSeconds}/{InactivityTimeout}s{waitingContext}");
+                        Thread.Sleep(50);
                     }
                 }
                 catch (Exception ex)
@@ -1742,368 +1799,9 @@ namespace RetroBatAttractMode
         // ====================================================================
         // GESTION DE LA MEMOIRE ANTI-REPETITION (20 MINUTES)
         // ====================================================================
-        static void CleanOldMemoryEntries()
-        {
-            DateTime now = DateTime.Now;
-            var expiredGames = RecentlyShownGames.Where(kvp => (now - kvp.Value) > MemoryDuration).ToList();
-            foreach (var kvp in expiredGames)
-            {
-                RecentlyShownGames.Remove(kvp.Key);
-            }
-
-            var expiredSystems = RecentlyShownSystems.Where(kvp => (now - kvp.Value) > MemoryDuration).ToList();
-            foreach (var kvp in expiredSystems)
-            {
-                RecentlyShownSystems.Remove(kvp.Key);
-            }
-        }
-
-        static bool IsGameRecentlyShown(string gameKey)
-        {
-            CleanOldMemoryEntries();
-            return RecentlyShownGames.ContainsKey(gameKey);
-        }
-
-        static bool IsSystemRecentlyShown(string systemName)
-        {
-            CleanOldMemoryEntries();
-            return RecentlyShownSystems.ContainsKey(systemName);
-        }
-
-        static void MarkGameAsShown(string gameKey)
-        {
-            RecentlyShownGames[gameKey] = DateTime.Now;
-        }
-
-        static void MarkSystemAsShown(string systemName)
-        {
-            RecentlyShownSystems[systemName] = DateTime.Now;
-        }
-
-        static void ExecuteAttractModeCycle()
-        {
-            bool isInsideGameList = CheckIfInsideGameList(out string currentSystem);
-
-            if (isInsideGameList)
-            {
-                ReadSelectedGame(out string gameSys, out string selectedRom, out string selectedGameName);
-                WriteConsole($"[ATTRACT ACTIVE] Game list | System: {currentSystem} | Game: '{selectedGameName}'");
-            }
-            else
-            {
-                WriteConsole($"[ATTRACT ACTIVE] System picker | System: {currentSystem}");
-            }
-
-            if (!isInsideGameList)
-            {
-                // We are on the systems screen.
-                WriteLog("Navigating through systems list...");
-
-                // Nettoyer les anciennes entrées de mémoire
-                CleanOldMemoryEntries();
-
-                // Fast random scroll avec vérification anti-répétition
-                string detectedSystem = "";
-                int attempts = 0;
-                const int maxAttempts = 10;
-
-                while (attempts < maxAttempts)
-                {
-                    ScrollRandomly();
-                    Thread.Sleep(1000); // Give RetroBat time to write the system file
-
-                    // Check user activity during scrolling - stop immediately if detected
-                    if (CheckGamepadActivity())
-                    {
-                        LastActivityTime = DateTime.Now;
-                        WriteLog("Controller activity detected during system scrolling! Stopping Attract Mode.");
-                        IsAttractModeActive = false;
-                        GamesCountInCurrentSystem = 0;
-                        return;
-                    }
-
-                    detectedSystem = ReadSelectedSystem();
-
-                    // Vérifier si ce système a été affiché récemment
-                    if (!IsSystemRecentlyShown(detectedSystem))
-                    {
-                        break;
-                    }
-
-                    WriteLog($"System '{detectedSystem}' was shown recently (within 20min). Trying another...");
-                    attempts++;
-                }
-
-                if (attempts >= maxAttempts)
-                {
-                    WriteLog("Could not find a system not recently shown after 10 attempts. Using current selection.");
-                }
-
-                WriteLog($"System selected: '{detectedSystem}'. Entering the system...");
-                ushort enterVk = GetVirtualKey(EnterKey, 0x58); // 0x58 = VK_X
-                WriteLog($"Pressing entry key '{EnterKey}' (VK: 0x{enterVk:X2})...");
-                SimulateKeyPress(enterVk);
-                GamesCountInCurrentSystem = 0;
-                LastSelectedSystem = detectedSystem;
-                MarkSystemAsShown(detectedSystem);
-                Thread.Sleep(2000); // Wait for the system to load the game list
-            }
-            else
-            {
-                // Nous sommes à l'intérieur de la liste des jeux d'un système.
-                if (GamesCountInCurrentSystem >= MaxGamesPerSystem)
-                {
-                    WriteLog($"Game limit reached ({GamesCountInCurrentSystem}/{MaxGamesPerSystem}) for system '{currentSystem}'. Returning to systems.");
-                    ushort exitVk = GetVirtualKey(ExitKey, 0x5A); // 0x5A = VK_Z
-                    WriteLog($"Pressing exit key '{ExitKey}' (VK: 0x{exitVk:X2})...");
-                    SimulateKeyPress(exitVk);
-                    GamesCountInCurrentSystem = 0;
-                    Thread.Sleep(2000);
-                    return;
-                }
-
-                WriteLog($"Searching for a game in '{currentSystem}'... (Game {GamesCountInCurrentSystem + 1}/{MaxGamesPerSystem})");
-
-                // Nettoyer les anciennes entrées de mémoire
-                CleanOldMemoryEntries();
-
-                // Random scroll avec vérification anti-répétition
-                string selectedRom = "";
-                string selectedGameName = "";
-                int attempts = 0;
-                const int maxAttempts = 10;
-
-                while (attempts < maxAttempts)
-                {
-                    ScrollRandomly();
-                    Thread.Sleep(1200); // Wait for the selected game file to be updated
-
-                    // Check user activity during scrolling - stop immediately if detected
-                    if (CheckGamepadActivity())
-                    {
-                        LastActivityTime = DateTime.Now;
-                        WriteLog("Controller activity detected during game scrolling! Stopping Attract Mode.");
-                        IsAttractModeActive = false;
-                        GamesCountInCurrentSystem = 0;
-                        return;
-                    }
-
-                    ReadSelectedGame(out string gameSys, out selectedRom, out selectedGameName);
-                    string gameKey = $"{currentSystem}|{selectedRom}";
-
-                    // Vérifier si ce jeu a été affiché récemment
-                    if (!IsGameRecentlyShown(gameKey) && !selectedRom.Equals(LastSelectedGameRom, StringComparison.OrdinalIgnoreCase))
-                    {
-                        break;
-                    }
-
-                    WriteLog($"Game '{selectedGameName}' was shown recently (within 20min) or is same as previous. Trying another...");
-                    attempts++;
-                }
-
-                if (attempts >= maxAttempts)
-                {
-                    WriteLog("Could not find a game not recently shown after 10 attempts. Using current selection.");
-                }
-
-                LastSelectedGameRom = selectedRom;
-                GamesCountInCurrentSystem++;
-                MarkGameAsShown($"{currentSystem}|{selectedRom}");
-
-                WriteLog($"Presenting game: '{selectedGameName}' ({currentSystem})");
-                WriteLog($"Display delay started for {GameDisplayDelay} seconds...");
-
-                // Réinitialiser les drapeaux d'activité pour l'attente passive
-                KeyboardActivityDetected = false;
-                MouseActivityDetected = false;
-                GetCursorPos(out LastMousePos);
-
-                // Attendre le délai configuré (par tranches d'une seconde pour pouvoir détecter
-                // une éventuelle activité utilisateur entre-temps !)
-                for (int s = 0; s < GameDisplayDelay; s++)
-                {
-                    Thread.Sleep(1000);
-
-                    POINT checkMousePos;
-                    bool realMouseMoved = false;
-                    if (GetCursorPos(out checkMousePos))
-                    {
-                        if (checkMousePos.X != LastMousePos.X || checkMousePos.Y != LastMousePos.Y)
-                        {
-                            realMouseMoved = true;
-                            LastMousePos = checkMousePos;
-                        }
-                    }
-
-                    bool realKeyboardActive = KeyboardActivityDetected;
-                    if (realKeyboardActive) KeyboardActivityDetected = false;
-
-                    bool realMouseClicked = MouseActivityDetected;
-                    if (realMouseClicked) MouseActivityDetected = false;
-
-                    if (CheckGamepadActivity() || realMouseMoved || realKeyboardActive || realMouseClicked)
-                    {
-                        LastActivityTime = DateTime.Now;
-                        WriteLog("User activity detected during game display! Interrupted.");
-                        return;
-                    }
-                    WriteConsole($"[Progress] '{selectedGameName}': {s + 1}/{GameDisplayDelay}s");
-                }
-            }
-        }
-
-        // ====================================================================
-        // METHODES DE DETECTION DU CONTEXTE (LECTURE DE FICHIERS SCRIPTS)
-        // ====================================================================
-        static bool CheckIfInsideGameList(out string currentSystem)
-        {
-            currentSystem = "";
-            if (!File.Exists(SystemFile)) return false;
-
-            try
-            {
-                string sysName = File.ReadAllText(SystemFile).Trim();
-                currentSystem = sysName;
-
-                if (!File.Exists(GameFile)) return false;
-
-                DateTime sysTime = File.GetLastWriteTime(SystemFile);
-                DateTime gameTime = File.GetLastWriteTime(GameFile);
-
-                // Si game-selected.txt est plus récent ou de date identique au system-selected.txt,
-                // cela prouve que le dernier événement enregistré est un jeu et qu'on est entré dans un système.
-                if (gameTime >= sysTime)
-                {
-                    return true;
-                }
-            }
-            catch (Exception ex)
-            {
-                // On exclusive access by RetroBat, we ignore temporarily
-                WriteConsole($"[File locked]: {ex.Message}");
-            }
-
-            return false;
-        }
-
-        static string ReadSelectedSystem()
-        {
-            try
-            {
-                if (File.Exists(SystemFile))
-                {
-                    return File.ReadAllText(SystemFile).Trim();
-                }
-            }
-            catch { }
-            return "";
-        }
-
-        static void ReadSelectedGame(out string systemName, out string romPath, out string gameName)
-        {
-            systemName = "";
-            romPath = "";
-            gameName = "";
-
-            try
-            {
-                if (File.Exists(GameFile))
-                {
-                    string content = File.ReadAllText(GameFile).Trim();
-                    int firstSpace = content.IndexOf(' ');
-                    if (firstSpace > 0)
-                    {
-                        systemName = content.Substring(0, firstSpace);
-                        string remaining = content.Substring(firstSpace + 1);
-
-                        int firstQuote = remaining.IndexOf('"');
-                        if (firstQuote > 0)
-                        {
-                            romPath = remaining.Substring(0, firstQuote).Trim();
-                            int lastQuote = remaining.LastIndexOf('"');
-                            if (lastQuote > firstQuote)
-                            {
-                                gameName = remaining.Substring(firstQuote + 1, lastQuote - firstQuote - 1);
-                            }
-                            else
-                            {
-                                gameName = remaining.Substring(firstQuote).Replace("\"", "");
-                            }
-                        }
-                        else
-                        {
-                            romPath = remaining;
-                            gameName = Path.GetFileNameWithoutExtension(remaining);
-                        }
-                    }
-                }
-            }
-            catch { }
-        }
-
         // ====================================================================
         // EMULATION DE SCROLLING ET CLICS SOURIS VIA SENDINPUT
         // ====================================================================
-        static void ScrollRandomly()
-        {
-            int direction = Rand.Next(0, 2) == 0 ? 1 : -1; // 1 = Haut, -1 = Bas
-            int ticks = Rand.Next(MinScrollTicks, MaxScrollTicks + 1);
-
-            WriteLog($"Scrolling simulation: {(direction == 1 ? "UP" : "DOWN")} {ticks} steps...");
-
-            for (int i = 0; i < ticks; i++)
-            {
-                SimulateScroll(direction);
-                Thread.Sleep(ScrollDelayMs);
-            }
-        }
-
-        static void SimulateScroll(int clicks)
-        {
-            INPUT[] inputs = new INPUT[1];
-            inputs[0] = new INPUT { type = INPUT_MOUSE };
-            inputs[0].u.mi = new MOUSEINPUT
-            {
-                dx = 0,
-                dy = 0,
-                mouseData = unchecked((uint)(clicks * 120)), // 120 est le WHEEL_DELTA standard
-                dwFlags = MOUSEEVENTF_WHEEL,
-                time = 0,
-                dwExtraInfo = IntPtr.Zero
-            };
-            SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
-        }
-
-        static void SimulateLeftClick()
-        {
-            INPUT[] inputs = new INPUT[2];
-            inputs[0] = new INPUT { type = INPUT_MOUSE };
-            inputs[0].u.mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTDOWN, time = 0, dwExtraInfo = IntPtr.Zero };
-            inputs[1] = new INPUT { type = INPUT_MOUSE };
-            inputs[1].u.mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTUP, time = 0, dwExtraInfo = IntPtr.Zero };
-            SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
-        }
-
-        static void SimulateRightClick()
-        {
-            INPUT[] inputs = new INPUT[2];
-            inputs[0] = new INPUT { type = INPUT_MOUSE };
-            inputs[0].u.mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_RIGHTDOWN, time = 0, dwExtraInfo = IntPtr.Zero };
-            inputs[1] = new INPUT { type = INPUT_MOUSE };
-            inputs[1].u.mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_RIGHTUP, time = 0, dwExtraInfo = IntPtr.Zero };
-            SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
-        }
-
-        static void SimulateKeyPress(ushort vk)
-        {
-            ushort scanCode = (ushort)MapVirtualKey(vk, 0);
-            INPUT[] inputs = new INPUT[2];
-            inputs[0] = new INPUT { type = INPUT_KEYBOARD };
-            inputs[0].u.ki = new KEYBDINPUT { wVk = vk, wScan = scanCode, dwFlags = KEYEVENTF_SCANCODE, time = 0, dwExtraInfo = IntPtr.Zero };
-            inputs[1] = new INPUT { type = INPUT_KEYBOARD };
-            inputs[1].u.ki = new KEYBDINPUT { wVk = vk, wScan = scanCode, dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP, time = 0, dwExtraInfo = IntPtr.Zero };
-            SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
-        }
 
         static ushort GetVirtualKey(string keyName, ushort defaultVk)
         {
@@ -2179,99 +1877,34 @@ namespace RetroBatAttractMode
             return false;
         }
 
+        static string GetForegroundProcessName()
+        {
+            try
+            {
+                IntPtr hwnd = GetForegroundWindow();
+                if (hwnd == IntPtr.Zero) return "aucun";
+
+                uint pid;
+                GetWindowThreadProcessId(hwnd, out pid);
+                if (pid == 0) return "inconnu";
+
+                using (System.Diagnostics.Process proc = System.Diagnostics.Process.GetProcessById((int)pid))
+                {
+                    return proc?.ProcessName ?? "inconnu";
+                }
+            }
+            catch
+            {
+                return "inconnu";
+            }
+        }
+
         // ====================================================================
         // METHODES DE DETECTION D'IDLE ET LOGS
         // ====================================================================
-        static bool _sdlInitDone = false;
+        const long MaxLogFileBytes = 2L * 1024 * 1024; // 2 Mo
 
-        static bool CheckGamepadActivity()
-        {
-            bool active = false;
-
-            // DirectInput désactivé - SDL2 est utilisé à la place
-            // ----------- 0) DirectInput (volants, joysticks, manettes DirectInput) -----------
-            // try
-            // {
-            //     if (CheckDirectInputActivity()) active = true;
-            // }
-            // catch (Exception ex)
-            // {
-            //     WriteConsole($"[DirectInput] error: {ex.Message}");
-            // }
-
-            // ----------- 1) XInput (manettes Xbox /Compatibles) -----------
-            XINPUT_STATE state = new XINPUT_STATE();
-            for (int i = 0; i < 4; i++)
-            {
-                if (XInputHelper.GetState(i, ref state))
-                {
-                    // Un bouton est presse
-                    if (state.Gamepad.wButtons != 0) active = true;
-
-                    // Les gachettes depassent le seuil de zone morte (abaisse a 10 pour plus de sensibilite)
-                    if (state.Gamepad.bLeftTrigger > 10 || state.Gamepad.bRightTrigger > 10) active = true;
-
-                    // Les joysticks depassent la zone morte (abaisse a 3000 pour detecter les petits mouvements)
-                    if (Math.Abs(state.Gamepad.sThumbLX) > 3000 || Math.Abs(state.Gamepad.sThumbLY) > 3000) active = true;
-                    if (Math.Abs(state.Gamepad.sThumbRX) > 3000 || Math.Abs(state.Gamepad.sThumbRY) > 3000) active = true;
-
-                    // Comparaison avec l'etat precedent pour detecter un MOUVEMENT
-                    // (delta abaisse a 300 pour les mouvements fins)
-                    if (LastGamepadStates.TryGetValue(i, out var lastState))
-                    {
-                        if (state.dwPacketNumber != lastState.dwPacketNumber)
-                        {
-                            if (state.Gamepad.wButtons != lastState.Gamepad.wButtons ||
-                                state.Gamepad.bLeftTrigger != lastState.Gamepad.bLeftTrigger ||
-                                state.Gamepad.bRightTrigger != lastState.Gamepad.bRightTrigger ||
-                                Math.Abs(state.Gamepad.sThumbLX - lastState.Gamepad.sThumbLX) > 300 ||
-                                Math.Abs(state.Gamepad.sThumbLY - lastState.Gamepad.sThumbLY) > 300 ||
-                                Math.Abs(state.Gamepad.sThumbRX - lastState.Gamepad.sThumbRX) > 300 ||
-                                Math.Abs(state.Gamepad.sThumbRY - lastState.Gamepad.sThumbRY) > 300)
-                            {
-                                active = true;
-                            }
-                        }
-                    }
-                    LastGamepadStates[i] = state;
-                }
-            }
-
-            // ----------- 2) winmm joystick (DirectInput & manettes generiques) -----------
-            // Couvre 16 joysticks - la majorite des manettes NON-XInput.
-            try
-            {
-                if (CheckWinmmJoystickActivity()) active = true;
-            }
-            catch (Exception ex)
-            {
-                // On ne doit pas planter la boucle principale a cause d'une erreur winmm
-                WriteConsole($"[winmm] error: {ex.Message}");
-            }
-
-            // ----------- 3) SDL2 (couverture maximale si SDL2.dll present) -----------
-            // Initialisation lazy une seule fois.
-            if (!_sdlInitDone)
-            {
-                _sdlInitDone = true;
-                try { SdlGamepadHelper.TryInitialize(); } catch { }
-            }
-            if (SdlGamepadHelper.IsAvailable)
-            {
-                try
-                {
-                    if (SdlGamepadHelper.CheckActivity()) active = true;
-                }
-                catch (Exception ex)
-                {
-                    WriteConsole($"[SDL] error: {ex.Message}");
-                }
-            }
-
-            return active;
-        }
-
-        static void WriteLog(string message)
+        internal static void WriteLog(string message)
         {
             string formattedMessage = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}";
 
@@ -2283,6 +1916,18 @@ namespace RetroBatAttractMode
             {
                 try
                 {
+                    // Rotation simple : à 2 Mo, le fichier est remis à zéro
+                    // avant d'écrire le nouveau message.
+                    if (File.Exists(LogPath))
+                    {
+                        FileInfo logInfo = new FileInfo(LogPath);
+                        if (logInfo.Length >= MaxLogFileBytes)
+                        {
+                            string resetNotice = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] Log file exceeded 2 MB. Starting a new log.{Environment.NewLine}";
+                            File.WriteAllText(LogPath, resetNotice);
+                        }
+                    }
+
                     File.AppendAllText(LogPath, formattedMessage + Environment.NewLine);
                 }
                 catch { }
@@ -2308,9 +1953,30 @@ namespace RetroBatAttractMode
             int oldGameDisplayDelay = GameDisplayDelay;
             int oldInactivityTimeout = InactivityTimeout;
             int oldMaxGamesPerSystem = MaxGamesPerSystem;
+            int oldMinSystemsBeforeRepeat = MinSystemsBeforeRepeat;
             int oldMinScrollTicks = MinScrollTicks;
             int oldMaxScrollTicks = MaxScrollTicks;
+            int oldMinScrollDelayMs = MinScrollDelayMs;
+            int oldMaxScrollDelayMs = MaxScrollDelayMs;
+            bool oldAvoidImmediateScrollRepeat = AvoidImmediateScrollRepeat;
             int oldScrollDelayMs = ScrollDelayMs;
+            bool oldWheelSelection = WheelSelection;
+            int oldWheelMinTicks = WheelMinTicks;
+            int oldWheelMaxTicks = WheelMaxTicks;
+            int oldWheelStartDelayMs = WheelStartDelayMs;
+            int oldWheelEndDelayMs = WheelEndDelayMs;
+            int oldWheelDurationMs = WheelDurationMs;
+            int oldWheelIgnoredExtensionMs = WheelIgnoredExtensionMs;
+            string oldSystemBoostKey = SystemBoostKey;
+            string oldSystemBrakeKey = SystemBrakeKey;
+            int oldWheelBoostMinMs = WheelBoostMinMs;
+            int oldWheelBoostMaxMs = WheelBoostMaxMs;
+            int oldWheelFastIntervalMs = WheelFastIntervalMs;
+            int oldWheelSlowIntervalMs = WheelSlowIntervalMs;
+            int oldWheelFinalIntervalMs = WheelFinalIntervalMs;
+            int oldWheelFastPulseMs = WheelFastPulseMs;
+            int oldWheelSlowPulseMs = WheelSlowPulseMs;
+            string oldIgnoredSystemsText = IgnoredSystemsText;
             bool oldLogToFile = LogToFile;
             string oldEnterKey = EnterKey;
             string oldExitKey = ExitKey;
@@ -2350,14 +2016,84 @@ namespace RetroBatAttractMode
                             case "maxgamespersystem":
                                 int.TryParse(val, out MaxGamesPerSystem);
                                 break;
+                            case "minsystemsbeforerepeat":
+                                int.TryParse(val, out MinSystemsBeforeRepeat);
+                                break;
                             case "minscrollticks":
                                 int.TryParse(val, out MinScrollTicks);
                                 break;
                             case "maxscrollticks":
                                 int.TryParse(val, out MaxScrollTicks);
                                 break;
+                            case "minscrolldelayms":
+                                int.TryParse(val, out MinScrollDelayMs);
+                                break;
+                            case "maxscrolldelayms":
+                                int.TryParse(val, out MaxScrollDelayMs);
+                                break;
+                            case "avoidimmediaterepeatscroll":
+                                AvoidImmediateScrollRepeat = val.Equals("true", StringComparison.OrdinalIgnoreCase);
+                                break;
                             case "scrolldelayms":
                                 int.TryParse(val, out ScrollDelayMs);
+                                // Compatibilité ascendante : la valeur ancienne
+                                // est utilisée comme milieu de la plage aléatoire.
+                                MinScrollDelayMs = Math.Max(0, ScrollDelayMs - 20);
+                                MaxScrollDelayMs = ScrollDelayMs + 40;
+                                break;
+                            case "wheel":
+                            case "wheelselection":
+                                // Compatibilité : l'ancienne option est ignorée.
+                                // La roue native est désormais toujours active.
+                                WheelSelection = true;
+                                break;
+                            case "wheelminticks":
+                                int.TryParse(val, out WheelMinTicks);
+                                break;
+                            case "wheelmaxticks":
+                                int.TryParse(val, out WheelMaxTicks);
+                                break;
+                            case "wheelstartdelayms":
+                                int.TryParse(val, out WheelStartDelayMs);
+                                break;
+                            case "wheelenddelayms":
+                                int.TryParse(val, out WheelEndDelayMs);
+                                break;
+                            case "wheeldurationms":
+                                int.TryParse(val, out WheelDurationMs);
+                                break;
+                            case "wheelignoredextensionms":
+                                int.TryParse(val, out WheelIgnoredExtensionMs);
+                                break;
+                            case "systemboostkey":
+                                SystemBoostKey = val;
+                                break;
+                            case "systembrakekey":
+                                SystemBrakeKey = val;
+                                break;
+                            case "wheelboostminms":
+                                int.TryParse(val, out WheelBoostMinMs);
+                                break;
+                            case "wheelboostmaxms":
+                                int.TryParse(val, out WheelBoostMaxMs);
+                                break;
+                            case "wheelfastintervalms":
+                                int.TryParse(val, out WheelFastIntervalMs);
+                                break;
+                            case "wheelslowintervalms":
+                                int.TryParse(val, out WheelSlowIntervalMs);
+                                break;
+                            case "wheelfinalintervalms":
+                                int.TryParse(val, out WheelFinalIntervalMs);
+                                break;
+                            case "wheelfastpulsems":
+                                int.TryParse(val, out WheelFastPulseMs);
+                                break;
+                            case "wheelslowpulsems":
+                                int.TryParse(val, out WheelSlowPulseMs);
+                                break;
+                            case "ignoredsystems":
+                                IgnoredSystemsText = val;
                                 break;
                             case "logtofile":
                                 LogToFile = val.Equals("true", StringComparison.OrdinalIgnoreCase);
@@ -2382,6 +2118,7 @@ namespace RetroBatAttractMode
                 }
 
                 _lastConfigLoadUtc = DateTime.UtcNow;
+                NormalizeConfiguration();
 
                 if (!isInitialLoad)
                 {
@@ -2391,9 +2128,30 @@ namespace RetroBatAttractMode
                     if (GameDisplayDelay != oldGameDisplayDelay) changes.Add($"GameDisplayDelay={oldGameDisplayDelay}->{GameDisplayDelay}");
                     if (InactivityTimeout != oldInactivityTimeout) changes.Add($"InactivityTimeout={oldInactivityTimeout}->{InactivityTimeout}");
                     if (MaxGamesPerSystem != oldMaxGamesPerSystem) changes.Add($"MaxGamesPerSystem={oldMaxGamesPerSystem}->{MaxGamesPerSystem}");
+                    if (MinSystemsBeforeRepeat != oldMinSystemsBeforeRepeat) changes.Add($"MinSystemsBeforeRepeat={oldMinSystemsBeforeRepeat}->{MinSystemsBeforeRepeat}");
                     if (MinScrollTicks != oldMinScrollTicks) changes.Add($"MinScrollTicks={oldMinScrollTicks}->{MinScrollTicks}");
                     if (MaxScrollTicks != oldMaxScrollTicks) changes.Add($"MaxScrollTicks={oldMaxScrollTicks}->{MaxScrollTicks}");
-                    if (ScrollDelayMs != oldScrollDelayMs) changes.Add($"ScrollDelayMs={oldScrollDelayMs}->{ScrollDelayMs}");
+                    if (MinScrollDelayMs != oldMinScrollDelayMs) changes.Add($"MinScrollDelayMs={oldMinScrollDelayMs}->{MinScrollDelayMs}");
+                    if (MaxScrollDelayMs != oldMaxScrollDelayMs) changes.Add($"MaxScrollDelayMs={oldMaxScrollDelayMs}->{MaxScrollDelayMs}");
+                    if (AvoidImmediateScrollRepeat != oldAvoidImmediateScrollRepeat) changes.Add($"AvoidImmediateScrollRepeat={oldAvoidImmediateScrollRepeat}->{AvoidImmediateScrollRepeat}");
+                    if (WheelSelection != oldWheelSelection) changes.Add($"Wheel={oldWheelSelection}->{WheelSelection}");
+                    if (WheelMinTicks != oldWheelMinTicks) changes.Add($"WheelMinTicks={oldWheelMinTicks}->{WheelMinTicks}");
+                    if (WheelMaxTicks != oldWheelMaxTicks) changes.Add($"WheelMaxTicks={oldWheelMaxTicks}->{WheelMaxTicks}");
+                    if (WheelStartDelayMs != oldWheelStartDelayMs) changes.Add($"WheelStartDelayMs={oldWheelStartDelayMs}->{WheelStartDelayMs}");
+                    if (WheelEndDelayMs != oldWheelEndDelayMs) changes.Add($"WheelEndDelayMs={oldWheelEndDelayMs}->{WheelEndDelayMs}");
+                    if (WheelDurationMs != oldWheelDurationMs) changes.Add($"WheelDurationMs={oldWheelDurationMs}->{WheelDurationMs}");
+                    if (WheelIgnoredExtensionMs != oldWheelIgnoredExtensionMs) changes.Add($"WheelIgnoredExtensionMs={oldWheelIgnoredExtensionMs}->{WheelIgnoredExtensionMs}");
+                    if (!string.Equals(SystemBoostKey, oldSystemBoostKey, StringComparison.OrdinalIgnoreCase)) changes.Add($"SystemBoostKey={oldSystemBoostKey}->{SystemBoostKey}");
+                    if (!string.Equals(SystemBrakeKey, oldSystemBrakeKey, StringComparison.OrdinalIgnoreCase)) changes.Add($"SystemBrakeKey={oldSystemBrakeKey}->{SystemBrakeKey}");
+                    if (WheelBoostMinMs != oldWheelBoostMinMs) changes.Add($"WheelBoostMinMs={oldWheelBoostMinMs}->{WheelBoostMinMs}");
+                    if (WheelBoostMaxMs != oldWheelBoostMaxMs) changes.Add($"WheelBoostMaxMs={oldWheelBoostMaxMs}->{WheelBoostMaxMs}");
+                    if (WheelFastIntervalMs != oldWheelFastIntervalMs) changes.Add($"WheelFastIntervalMs={oldWheelFastIntervalMs}->{WheelFastIntervalMs}");
+                    if (WheelSlowIntervalMs != oldWheelSlowIntervalMs) changes.Add($"WheelSlowIntervalMs={oldWheelSlowIntervalMs}->{WheelSlowIntervalMs}");
+                    if (WheelFinalIntervalMs != oldWheelFinalIntervalMs) changes.Add($"WheelFinalIntervalMs={oldWheelFinalIntervalMs}->{WheelFinalIntervalMs}");
+                    if (WheelFastPulseMs != oldWheelFastPulseMs) changes.Add($"WheelFastPulseMs={oldWheelFastPulseMs}->{WheelFastPulseMs}");
+                    if (WheelSlowPulseMs != oldWheelSlowPulseMs) changes.Add($"WheelSlowPulseMs={oldWheelSlowPulseMs}->{WheelSlowPulseMs}");
+                    if (!string.Equals(IgnoredSystemsText, oldIgnoredSystemsText, StringComparison.OrdinalIgnoreCase)) changes.Add($"IgnoredSystems={oldIgnoredSystemsText}->{IgnoredSystemsText}");
+                    if (ScrollDelayMs != oldScrollDelayMs) changes.Add($"ScrollDelayMs(legacy)={oldScrollDelayMs}->{ScrollDelayMs}");
                     if (LogToFile != oldLogToFile) changes.Add($"LogToFile={oldLogToFile}->{LogToFile}");
                     if (!string.Equals(EnterKey, oldEnterKey, StringComparison.OrdinalIgnoreCase)) changes.Add($"EnterKey={oldEnterKey}->{EnterKey}");
                     if (!string.Equals(ExitKey, oldExitKey, StringComparison.OrdinalIgnoreCase)) changes.Add($"ExitKey={oldExitKey}->{ExitKey}");
@@ -2488,45 +2246,109 @@ namespace RetroBatAttractMode
             {
                 string defaultIni = @"; ====================================================================
 ; RETROBAT ATTRACT MODE CONFIGURATION FILE
+; Config comments version: 2
 ; ====================================================================
 
 [Settings]
 
-; Enable (true) or disable (false) Attract Mode.
+; Enable (true) or disable (false) all Attract Mode navigation.
+; false = the process stays alive but sends no input and opens nothing.
 ; Reloaded live: no restart needed to toggle.
 Enable=true
 
-; Seconds to stay on a game to play its video
+; Seconds to keep the selected game visible so its video can play.
+; The game is presented only, never launched intentionally. Minimum: 1 second.
 GameDisplayDelay=" + GameDisplayDelay + @"
 
-; Seconds of inactivity before Attract Mode starts
+; Seconds without real user input before Attract Mode starts.
+; Inputs generated by the assistant do not reset this timer. Minimum: 1 second.
 InactivityTimeout=" + InactivityTimeout + @"
 
-; Max games shown per system before going back to the system list
+; Maximum number of games actually presented before leaving the system.
+; Opening a folder does not increment this counter. Minimum: 1 game.
 MaxGamesPerSystem=" + MaxGamesPerSystem + @"
 
-; Scroll simulation: min/max wheel ticks per scroll, ms between ticks
-MinScrollTicks=" + MinScrollTicks + @"
-MaxScrollTicks=" + MaxScrollTicks + @"
-ScrollDelayMs=" + ScrollDelayMs + @"
+; Number of OTHER systems to open before a previous system becomes eligible again.
+; 0 allows immediate repeats. The effective delay is capped by the number of
+; systems discovered, so a small collection cannot deadlock navigation.
+MinSystemsBeforeRepeat=" + MinSystemsBeforeRepeat + @"
 
-; Log actions to attract_mode_log.txt
+; NAVIGATION WHEEL - systems use arrow keys, games use the mouse wheel.
+; A spin has a fast phase followed by a progressive braking phase.
+; All durations and intervals below are milliseconds (1000 ms = 1 second).
+;
+; Key sent repeatedly during the fast phase of the SYSTEM list.
+SystemBoostKey=" + SystemBoostKey + @"
+; Key pulsed during the braking phase of the SYSTEM list.
+; Pulses become increasingly spaced until the spin stops.
+SystemBrakeKey=" + SystemBrakeKey + @"
+; Minimum duration of the random FAST phase for each spin.
+; Increase it, together with WheelBoostMaxMs, for a longer fast launch.
+; This does not change the total WheelDurationMs. Minimum: 0.
+WheelBoostMinMs=" + WheelBoostMinMs + @"
+; Maximum duration of the random FAST phase for each spin.
+; It is clamped to WheelDurationMs and must be >= WheelBoostMinMs.
+; Example: 300-700 means a random fast phase between 0.3 and 0.7 second.
+WheelBoostMaxMs=" + WheelBoostMaxMs + @"
+; Delay AFTER each input during the fast phase (systems and games).
+; Lower = faster scrolling and more EmulationStation events.
+; Higher = slower scrolling and less script/load pressure. Minimum: 0.
+WheelFastIntervalMs=" + WheelFastIntervalMs + @"
+; Legacy compatibility setting: it is not used in the braking curve.
+; It only forces WheelFinalIntervalMs to be >= this value at config load.
+; Leave it at 350 for compatibility with older configurations.
+WheelSlowIntervalMs=" + WheelSlowIntervalMs + @"
+; Delay between inputs at the END of braking (systems and games).
+; Higher = slower, more visible final movement. Lower = quicker stop.
+; Maximum: 2000. It must be >= WheelSlowIntervalMs.
+WheelFinalIntervalMs=" + WheelFinalIntervalMs + @"
+; Key-down duration for SYSTEM arrow pulses; mouse-wheel games ignore it.
+; Current loader behavior: values below 50 become 1 ms; maximum is 200 ms.
+; It changes key hold time, not the delay between pulses.
+WheelFastPulseMs=" + WheelFastPulseMs + @"
+; Legacy compatibility setting with no direct effect on the current wheel.
+; System arrows use WheelFastPulseMs; games use mouse-wheel events instead.
+WheelSlowPulseMs=" + WheelSlowPulseMs + @"
+; BASE duration of the whole spin: fast phase + progressive braking.
+; INCREASE it for a longer overall wheel effect; DECREASE it for a shorter one.
+; Allowed range after normalization: 1000-3000 ms.
+; The visible stop can be slightly later because of event stabilization and
+; extensions caused by ignored systems. This is not a min/max random duration.
+WheelDurationMs=" + WheelDurationMs + @"
+; Extra spin time added when the SYSTEM wheel reaches an ignored system.
+; Used only with IgnoredSystems; it has no effect on the game list.
+; Set to 0 to disable these extensions. Minimum: 0.
+WheelIgnoredExtensionMs=" + WheelIgnoredExtensionMs + @"
+
+; Comma-separated system names to skip (case-insensitive), e.g. retrobat,library.
+; Landing on one extends the system spin by WheelIgnoredExtensionMs.
+IgnoredSystems=" + IgnoredSystemsText + @"
+
+; true = write actions and diagnostics to attract_mode_log.txt beside the EXE.
+; The log resets when it reaches 2 MB. This setting is reloaded live.
 LogToFile=" + (LogToFile ? "true" : "false") + @"
 
-; Key to enter a system (default: X). Single letters or special keys
-; (ENTER, ESCAPE, SPACE, BACK, TAB, UP, DOWN, LEFT, RIGHT) or hex (0x0D)
+; Key used to open the currently selected SYSTEM or FOLDER (default: X).
+; Accepted values: one letter/digit, ENTER, ESCAPE, SPACE, BACK, TAB, UP, DOWN,
+; LEFT, RIGHT, or a hexadecimal virtual-key value such as 0x0D.
 EnterKey=" + EnterKey + @"
 
-; Key to exit a system (default: Z)
+; Key used to leave a folder or return to the system list (default: Z).
+; It uses the same accepted key names and hexadecimal format as EnterKey.
 ExitKey=" + ExitKey + @"
 
-; Pause Attract Mode if EmulationStation is not in foreground (default: true)
+; Reserved compatibility setting (default: true).
+; Current versions ALWAYS require EmulationStation to be in the foreground for
+; safety, so changing this value has no effect on that mandatory protection.
 OnlyWhenFocused=" + (OnlyWhenFocused ? "true" : "false") + @"
 
-; Create an auto-start script in retrobat/scripts/start to launch with ES (default: false)
+; true = install/update the RetroBat start script that launches this assistant
+; with EmulationStation. This is applied at assistant startup, not on live reload.
+; Restart the assistant after changing it.
 CreateStartScript=" + (CreateStartScript ? "true" : "false") + @"
 
-; Show a console for live logs (default: false)
+; true = open a diagnostic console at assistant startup (default: false).
+; Restart the assistant after changing it; live reload cannot open/close it.
 ShowConsole=" + (ShowConsole ? "true" : "false") + @"
 ";
                 File.WriteAllText(path, defaultIni);
@@ -2564,7 +2386,80 @@ ShowConsole=" + (ShowConsole ? "true" : "false") + @"
                 }
 
                 bool hasEnable = values.ContainsKey("Enable");
-                bool needsRegen = !hasEnable;
+                bool needsRegen = !hasEnable ||
+                    !content.Contains("; Config comments version: 2", StringComparison.Ordinal);
+
+                // Migration automatique : si une option attendue par cette version
+                // est absente, on régénère le fichier en conservant les anciennes
+                // valeurs. Cela évite les anciens config.ini incomplets après une
+                // mise à jour du binaire.
+                string[] requiredKeys = new string[]
+                {
+                    "Enable",
+                    "GameDisplayDelay",
+                    "InactivityTimeout",
+                    "MaxGamesPerSystem",
+                    "MinSystemsBeforeRepeat",
+                    "SystemBoostKey",
+                    "SystemBrakeKey",
+                    "WheelBoostMinMs",
+                    "WheelBoostMaxMs",
+                    "WheelFastIntervalMs",
+                    "WheelSlowIntervalMs",
+                    "WheelFinalIntervalMs",
+                    "WheelFastPulseMs",
+                    "WheelSlowPulseMs",
+                    "WheelDurationMs",
+                    "WheelIgnoredExtensionMs",
+                    "IgnoredSystems",
+                    "LogToFile",
+                    "EnterKey",
+                    "ExitKey",
+                    "OnlyWhenFocused",
+                    "CreateStartScript",
+                    "ShowConsole"
+                };
+
+                foreach (string requiredKey in requiredKeys)
+                {
+                    if (!values.ContainsKey(requiredKey))
+                    {
+                        needsRegen = true;
+                    }
+                }
+
+                // La roue est native : on retire les anciennes options Wheel /
+                // WheelSelection lors de la migration du fichier.
+                if (values.ContainsKey("Wheel") || values.ContainsKey("WheelSelection"))
+                {
+                    needsRegen = true;
+                }
+
+                // La roue native remplace aussi les anciens réglages de scroll.
+                string[] obsoleteScrollKeys = new string[]
+                {
+                    "MinScrollTicks",
+                    "MaxScrollTicks",
+                    "MinScrollDelayMs",
+                    "MaxScrollDelayMs",
+                    "AvoidImmediateRepeatScroll",
+                    "WheelMinTicks",
+                    "WheelMaxTicks",
+                    "WheelStartDelayMs",
+                    "WheelEndDelayMs",
+                    "WheelBoostKey",
+                    "WheelNextKey",
+                    "SystemWheelKey",
+                    "GameWheelKey"
+                };
+
+                foreach (string obsoleteKey in obsoleteScrollKeys)
+                {
+                    if (values.ContainsKey(obsoleteKey))
+                    {
+                        needsRegen = true;
+                    }
+                }
 
                 if (hasEnable)
                 {
@@ -2595,46 +2490,110 @@ ShowConsole=" + (ShowConsole ? "true" : "false") + @"
 
                 string regenerated = @"; ====================================================================
 ; RETROBAT ATTRACT MODE CONFIGURATION FILE
+; Config comments version: 2
 ; Save as ""config.ini"" in the same folder as RetroBatAttractMode.exe
 ; ====================================================================
 
 [Settings]
 
-; Enable (true) or disable (false) Attract Mode.
+; Enable (true) or disable (false) all Attract Mode navigation.
+; false = the process stays alive but sends no input and opens nothing.
 ; Reloaded live: no restart needed to toggle.
 Enable=" + GetVal("Enable", "true") + @"
 
-; Seconds to stay on a game to play its video
+; Seconds to keep the selected game visible so its video can play.
+; The game is presented only, never launched intentionally. Minimum: 1 second.
 GameDisplayDelay=" + GetVal("GameDisplayDelay", "15") + @"
 
-; Seconds of inactivity before Attract Mode starts
+; Seconds without real user input before Attract Mode starts.
+; Inputs generated by the assistant do not reset this timer. Minimum: 1 second.
 InactivityTimeout=" + GetVal("InactivityTimeout", "60") + @"
 
-; Max games shown per system before going back to the system list
+; Maximum number of games actually presented before leaving the system.
+; Opening a folder does not increment this counter. Minimum: 1 game.
 MaxGamesPerSystem=" + GetVal("MaxGamesPerSystem", "3") + @"
 
-; Scroll simulation: min/max wheel ticks per scroll, ms between ticks
-MinScrollTicks=" + GetVal("MinScrollTicks", "2") + @"
-MaxScrollTicks=" + GetVal("MaxScrollTicks", "8") + @"
-ScrollDelayMs=" + GetVal("ScrollDelayMs", "80") + @"
+; Number of OTHER systems to open before a previous system becomes eligible again.
+; 0 allows immediate repeats. The effective delay is capped by the number of
+; systems discovered, so a small collection cannot deadlock navigation.
+MinSystemsBeforeRepeat=" + GetVal("MinSystemsBeforeRepeat", "5") + @"
 
-; Log actions to attract_mode_log.txt
+; NAVIGATION WHEEL - systems use arrow keys, games use the mouse wheel.
+; A spin has a fast phase followed by a progressive braking phase.
+; All durations and intervals below are milliseconds (1000 ms = 1 second).
+;
+; Key sent repeatedly during the fast phase of the SYSTEM list.
+SystemBoostKey=" + GetVal("SystemBoostKey", "DOWN") + @"
+; Key pulsed during the braking phase of the SYSTEM list.
+; Pulses become increasingly spaced until the spin stops.
+SystemBrakeKey=" + GetVal("SystemBrakeKey", "RIGHT") + @"
+; Minimum duration of the random FAST phase for each spin.
+; Increase it, together with WheelBoostMaxMs, for a longer fast launch.
+; This does not change the total WheelDurationMs. Minimum: 0.
+WheelBoostMinMs=" + GetVal("WheelBoostMinMs", "300") + @"
+; Maximum duration of the random FAST phase for each spin.
+; It is clamped to WheelDurationMs and must be >= WheelBoostMinMs.
+; Example: 300-700 means a random fast phase between 0.3 and 0.7 second.
+WheelBoostMaxMs=" + GetVal("WheelBoostMaxMs", "700") + @"
+; Delay AFTER each input during the fast phase (systems and games).
+; Lower = faster scrolling and more EmulationStation events.
+; Higher = slower scrolling and less script/load pressure. Minimum: 0.
+WheelFastIntervalMs=" + GetVal("WheelFastIntervalMs", "60") + @"
+; Legacy compatibility setting: it is not used in the braking curve.
+; It only forces WheelFinalIntervalMs to be >= this value at config load.
+; Leave it at 350 for compatibility with older configurations.
+WheelSlowIntervalMs=" + GetVal("WheelSlowIntervalMs", "350") + @"
+; Delay between inputs at the END of braking (systems and games).
+; Higher = slower, more visible final movement. Lower = quicker stop.
+; Maximum: 2000. It must be >= WheelSlowIntervalMs.
+WheelFinalIntervalMs=" + GetVal("WheelFinalIntervalMs", "650") + @"
+; Key-down duration for SYSTEM arrow pulses; mouse-wheel games ignore it.
+; Current loader behavior: values below 50 become 1 ms; maximum is 200 ms.
+; It changes key hold time, not the delay between pulses.
+WheelFastPulseMs=" + GetVal("WheelFastPulseMs", "20") + @"
+; Legacy compatibility setting with no direct effect on the current wheel.
+; System arrows use WheelFastPulseMs; games use mouse-wheel events instead.
+WheelSlowPulseMs=" + GetVal("WheelSlowPulseMs", "50") + @"
+; BASE duration of the whole spin: fast phase + progressive braking.
+; INCREASE it for a longer overall wheel effect; DECREASE it for a shorter one.
+; Allowed range after normalization: 1000-3000 ms.
+; The visible stop can be slightly later because of event stabilization and
+; extensions caused by ignored systems. This is not a min/max random duration.
+WheelDurationMs=" + GetVal("WheelDurationMs", "1800") + @"
+; Extra spin time added when the SYSTEM wheel reaches an ignored system.
+; Used only with IgnoredSystems; it has no effect on the game list.
+; Set to 0 to disable these extensions. Minimum: 0.
+WheelIgnoredExtensionMs=" + GetVal("WheelIgnoredExtensionMs", "300") + @"
+
+; Comma-separated system names to skip (case-insensitive), e.g. retrobat,library.
+; Landing on one extends the system spin by WheelIgnoredExtensionMs.
+IgnoredSystems=" + GetVal("IgnoredSystems", "") + @"
+
+; true = write actions and diagnostics to attract_mode_log.txt beside the EXE.
+; The log resets when it reaches 2 MB. This setting is reloaded live.
 LogToFile=" + GetVal("LogToFile", "true") + @"
 
-; Key to enter a system (default: X). Single letters or special keys
-; (ENTER, ESCAPE, SPACE, BACK, TAB, UP, DOWN, LEFT, RIGHT) or hex (0x0D)
+; Key used to open the currently selected SYSTEM or FOLDER (default: X).
+; Accepted values: one letter/digit, ENTER, ESCAPE, SPACE, BACK, TAB, UP, DOWN,
+; LEFT, RIGHT, or a hexadecimal virtual-key value such as 0x0D.
 EnterKey=" + GetVal("EnterKey", "X") + @"
 
-; Key to exit a system (default: Z)
+; Key used to leave a folder or return to the system list (default: Z).
+; It uses the same accepted key names and hexadecimal format as EnterKey.
 ExitKey=" + GetVal("ExitKey", "Z") + @"
 
-; Pause Attract Mode if EmulationStation is not in foreground (default: true)
+; Reserved compatibility setting (default: true).
+; Current versions ALWAYS require EmulationStation to be in the foreground for
+; safety, so changing this value has no effect on that mandatory protection.
 OnlyWhenFocused=" + GetVal("OnlyWhenFocused", "true") + @"
 
-; Create an auto-start script in retrobat/scripts/start to launch with ES (default: false)
+; true = install/update the RetroBat start script that launches this assistant
+; with EmulationStation. This is applied at assistant startup, not on live reload.
+; Restart the assistant after changing it.
 CreateStartScript=" + GetVal("CreateStartScript", "false") + @"
 
-; Show a console for live logs (default: false)
+; true = open a diagnostic console at assistant startup (default: false).
+; Restart the assistant after changing it; live reload cannot open/close it.
 ShowConsole=" + GetVal("ShowConsole", "false") + @"
 ";
 
@@ -2683,9 +2642,10 @@ ShowConsole=" + GetVal("ShowConsole", "false") + @"
                 string systemBatPath = Path.Combine(systemSelectedDir, "AttractMode-system-selected.bat");
                 string[] systemLines = new string[] {
                     "@echo off",
-                    ":: This script saves the system you are currently browsing in RetroBat.",
-                    ":: %1 is the argument containing the system ID (e.g., snes, neogeo...)",
-                    "> \"" + myDir + "system-selected.txt\" echo %1"
+                    "set \"tmp=%TEMP%\\AttractMode-system-%RANDOM%-%RANDOM%.tmp\"",
+                    "> \"%tmp%\" echo %~1",
+                    "move /y \"%tmp%\" \"" + myDir + "system-selected.txt\" >nul 2>&1",
+                    "del \"%tmp%\" >nul 2>&1"
                 };
                 File.WriteAllLines(systemBatPath, systemLines);
                 WriteLog("system-selected script installed: " + systemBatPath);
@@ -2696,10 +2656,10 @@ ShowConsole=" + GetVal("ShowConsole", "false") + @"
                 string gameBatPath = Path.Combine(gameSelectedDir, "AttractMode-game-selected.bat");
                 string[] gameLines = new string[] {
                     "@echo off",
-                    ":: This script saves the game you are currently highlighted on in RetroBat.",
-                    ":: %1 = system, %2 = rom path, %3 = game title",
-                    "",
-                    "> \"" + myDir + "game-selected.txt\" echo %1 %2 \"%~3\""
+                    "set \"tmp=%TEMP%\\AttractMode-game-%RANDOM%-%RANDOM%.tmp\"",
+                    "> \"%tmp%\" echo %1 \"%~2\" \"%~3\"",
+                    "move /y \"%tmp%\" \"" + myDir + "game-selected.txt\" >nul 2>&1",
+                    "del \"%tmp%\" >nul 2>&1"
                 };
                 File.WriteAllLines(gameBatPath, gameLines);
                 WriteLog("game-selected script installed: " + gameBatPath);
